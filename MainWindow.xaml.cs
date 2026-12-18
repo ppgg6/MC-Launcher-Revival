@@ -1561,7 +1561,7 @@ public partial class MainWindow : Window
         {
             SetStatus("正在检查更新……");
             using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/ppgg6/MC-Launcher-Revival/releases/latest");
-            req.Headers.UserAgent.ParseAdd("XLauncher/4.5");
+            req.Headers.UserAgent.ParseAdd("XLauncher/5.0");
             using var resp = await Http.SendAsync(req);
             resp.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());

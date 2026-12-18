@@ -6,9 +6,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>XLauncher</AssemblyName>
-    <Version>5.0.0-preview12</Version>
-    <AssemblyVersion>4.0.0.0</AssemblyVersion>
-    <FileVersion>4.0.0.0</FileVersion>
+    <Version>5.0.0</Version>
+    <AssemblyVersion>5.0.0.0</AssemblyVersion>
+    <FileVersion>5.0.0.0</FileVersion>
     <RootNamespace>MC_Launcher_Revival</RootNamespace>
     <!-- 桌面应用用工作站 GC，避免后台线程抢 CPU；分层编译加快冷启动 -->
     <ServerGarbageCollection>false</ServerGarbageCollection>

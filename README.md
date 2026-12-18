@@ -1,8 +1,11 @@
-# X Launcher v5.0.0-preview12 开发版
+# X Launcher v5.0.0 正式版
 
 Windows WPF / .NET 8 Minecraft Java Edition launcher.
 
 ## 本版新增
+- 下载引擎重做：小文件与大文件分两条通道（小文件并发 = CPU 核数 6~16，大文件 = 核数/2，2~8），进度窗口实时显示百分比、已完成/剩余文件数、速度与当前文件。
+- 大文件分段并发下载：单个文件超过 8 MB 且服务器支持 HTTP Range 时，自动切成 4 段并发下载，失败回退单线程；支持 `.part` 断点续传。
+- 下载源记忆：记录各下载源的成功/失败，按分数排序优选（失败扣分、成功加分），不再每次都从同一个慢源重试。
 - Modrinth 在线模组搜索与安装：搜索项目，按 Minecraft 版本与 Fabric / Forge / NeoForge / Quilt 加载器筛选兼容发布版本，下载 JAR 到当前游戏目录的 `mods` 文件夹，并执行 SHA-1（若 API 提供）与文件大小校验。
 - Java 按游戏版本独立指定：Java 管理中心可选择 Java 环境并绑定到指定 Minecraft 版本；绑定关系保存在 `%AppData%/XLauncher/settings.json`。
 - Java 精确主版本校验：按版本元数据 `javaVersion.majorVersion` 匹配 Java 主版本，不把 Java 25 错当作 Java 21 的等价替代。
@@ -19,7 +22,7 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 ## 注意
 - Modrinth 搜索和下载需要联网；本功能只安装 Modrinth 的 `mod` 项目，不把资源包、光影包当作模组。
 - 模组下载目前为单个发布文件安装；模组依赖需要用户按项目说明补齐，下载目标是当前 Minecraft 游戏目录的共享 `mods` 文件夹。
-- 本项目需要在 Windows x64 上使用 .NET 8 SDK 编译。GitHub Actions 已完成 Windows 编译并产出 artifact，但尚未在 Windows 实机上进行 Minecraft 启动测试。
+- 本项目需要在 Windows x64 上使用 .NET 8 SDK 编译。GitHub Actions 完成 Windows 编译并产出 artifact；v5.0.0 已在 Windows 实机上完成启动与游戏启动验证。
 
 
 ## v3.5 Java 下载优化
@@ -36,7 +39,7 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 - 当前发布方式为 **self-contained 单文件**（`--self-contained true`）：启动器自带 .NET / WPF 运行时，用户下载后**双击即可运行，不需要预先安装 .NET 8 Desktop Runtime**。
 - 代价是体积较大：GitHub Actions 产出的 win-x64 artifact 压缩后约 64 MB。
 - Java 仍由启动器按需下载，不包含在启动器安装包中。
-- 构建状态：GitHub Actions 已能在 `windows-latest` 上成功编译并产出 artifact（2026-11-04 实测通过），但尚未在 Windows 实机上进行 Minecraft 启动测试。
+- 构建状态：GitHub Actions 在 `windows-latest` 上编译并产出 artifact；v5.0.0 已通过 Windows 实机验证（2026-11-17）。
 
 ### 如果以后想改成小体积分发
 
