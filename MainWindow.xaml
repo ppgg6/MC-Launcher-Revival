@@ -264,6 +264,7 @@
          <Button Content="获取版本列表" Style="{StaticResource PrimaryButton}" Click="LoadVersions_Click"/>
          <Button Content="安装所选" Margin="8,0,0,0" Click="InstallSelected_Click"/>
          <Button Content="安装 Fabric" Margin="8,0,0,0" Click="InstallFabric_Click"/>
+         <Button Content="安装 Quilt" Margin="8,0,0,0" Click="InstallQuilt_Click"/>
          <Button Content="安装 Forge" Margin="8,0,0,0" Click="InstallForge_Click"/>
          <Button Content="删除版本" Margin="8,0,0,0" Click="DeleteVersion_Click"/>
          <Button Content="实例设置" Margin="8,0,0,0" Click="InstanceSettings_Click"/>

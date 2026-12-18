@@ -133,10 +133,8 @@ public partial class MainWindow : Window
         SetStatus("正在连接 Mojang 官方版本清单……");
         try
         {
-            using var response = await Http.GetAsync(ManifestUrl);
-            response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            using var doc = await JsonDocument.ParseAsync(stream);
+            var manifestBytes = await FetchBytesAsync(ManifestUrl);
+            using var doc = JsonDocument.Parse(manifestBytes);
             _versions = doc.RootElement.GetProperty("versions").EnumerateArray().Select(x => new VersionRow(
                 x.GetProperty("id").GetString() ?? "",
                 x.GetProperty("type").GetString() ?? "",
@@ -755,7 +753,7 @@ public partial class MainWindow : Window
             SetStatus($"正在准备安装 {selected.Id}……");
             Log($"开始安装 Vanilla {selected.Id}");
             BeginDownloadSession($"安装 Minecraft {selected.Id}");
-            var metaBytes = await Http.GetByteArrayAsync(selected.Url);
+            var metaBytes = await FetchBytesAsync(selected.Url);
             using var metaDoc = JsonDocument.Parse(metaBytes);
             var meta = metaDoc.RootElement;
             var versionDir = Path.Combine(_gameDir, "versions", selected.Id);
@@ -905,19 +903,15 @@ public partial class MainWindow : Window
     private async Task InstallFabricAsync(string mcVersion)
     {
         SetStatus($"正在查询 Minecraft {mcVersion} 可用的 Fabric 加载器……");
-        using var listResp = await Http.GetAsync($"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(mcVersion)}");
-        listResp.EnsureSuccessStatusCode();
-        using var listDoc = JsonDocument.Parse(await listResp.Content.ReadAsStringAsync());
+        using var listDoc = JsonDocument.Parse(await FetchBytesAsync($"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(mcVersion)}"));
         if (listDoc.RootElement.ValueKind != JsonValueKind.Array || listDoc.RootElement.GetArrayLength() == 0)
             throw new InvalidDataException($"Minecraft {mcVersion} 没有可用的 Fabric 加载器（版本号可能写错，或还没有支持）。");
         string loader = listDoc.RootElement[0].GetProperty("loader").GetProperty("version").GetString()
             ?? throw new InvalidDataException("Fabric 返回的加载器版本为空。");
 
         SetStatus($"正在获取 Fabric {loader} 的版本配置……");
-        using var profResp = await Http.GetAsync(
+        string profileJson = await FetchStringAsync(
             $"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(mcVersion)}/{Uri.EscapeDataString(loader)}/profile/json");
-        profResp.EnsureSuccessStatusCode();
-        string profileJson = await profResp.Content.ReadAsStringAsync();
         using var profDoc = JsonDocument.Parse(profileJson);
         var profile = profDoc.RootElement;
 
@@ -945,6 +939,67 @@ public partial class MainWindow : Window
         VersionsList.SelectedItem = _versions.FirstOrDefault(v => string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
         UpdateLaunchAvailability();
         MessageBox.Show($"Fabric 安装完成。\n\n版本：{id}\n\n现在可以把 Fabric 模组放进 {Path.Combine(_gameDir, "mods")} 再启动。", "安装完成");
+    }
+
+    private async void InstallQuilt_Click(object sender, RoutedEventArgs e)
+    {
+        string mc = (VersionsList.SelectedItem as VersionRow)?.Id ?? "";
+        if (string.IsNullOrWhiteSpace(mc))
+        {
+            MessageBox.Show("请先在版本列表里选中一个 Minecraft 版本，再安装 Quilt。", "需要选择版本");
+            return;
+        }
+        if (MessageBox.Show($"将为 Minecraft {mc} 安装 Quilt 加载器（会自动下载 Quilt 的库文件）。继续吗？",
+                "安装 Quilt", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        try { await InstallQuiltAsync(mc); }
+        catch (Exception ex)
+        {
+            SetStatus("Quilt 安装失败：" + ex.Message);
+            Log("Quilt 安装失败：" + ex);
+            MessageBox.Show(ex.Message, "安装失败");
+        }
+    }
+
+    /// <summary>安装 Quilt：和 Fabric 同一套 profile 方式，接口换成 meta.quiltmc.org v3。</summary>
+    private async Task InstallQuiltAsync(string mcVersion)
+    {
+        SetStatus($"正在查询 Minecraft {mcVersion} 可用的 Quilt 加载器……");
+        using var listDoc = JsonDocument.Parse(await FetchBytesAsync($"https://meta.quiltmc.org/v3/versions/loader/{Uri.EscapeDataString(mcVersion)}"));
+        if (listDoc.RootElement.ValueKind != JsonValueKind.Array || listDoc.RootElement.GetArrayLength() == 0)
+            throw new InvalidDataException($"Minecraft {mcVersion} 没有可用的 Quilt 加载器（版本号可能写错，或还没有支持）。");
+        string loader = listDoc.RootElement[0].GetProperty("loader").GetProperty("version").GetString()
+            ?? throw new InvalidDataException("Quilt 返回的加载器版本为空。");
+
+        SetStatus($"正在获取 Quilt {loader} 的版本配置……");
+        string profileJson = await FetchStringAsync(
+            $"https://meta.quiltmc.org/v3/versions/loader/{Uri.EscapeDataString(mcVersion)}/{Uri.EscapeDataString(loader)}/profile/json");
+        using var profDoc = JsonDocument.Parse(profileJson);
+        var profile = profDoc.RootElement;
+
+        string id = profile.TryGetProperty("id", out var idEl) && idEl.GetString() is string pid && !string.IsNullOrWhiteSpace(pid)
+            ? pid : $"quilt-loader-{loader}-{mcVersion}";
+        string versionDir = Path.Combine(_gameDir, "versions", id);
+        Directory.CreateDirectory(versionDir);
+        await File.WriteAllTextAsync(Path.Combine(versionDir, id + ".json"), profileJson);
+        Log($"已写入 Quilt 版本配置：{id}");
+
+        SetStatus($"正在下载 Quilt {loader} 的库文件……");
+        int count = await DownloadMavenLibrariesAsync(profile);
+        Log($"Quilt 库文件处理完成：{count} 个。");
+
+        if (AutoJavaCheck.IsChecked == true) await EnsureJavaForVersionAsync(MergeVersionChain(id), id);
+
+        Progress.Value = 100;
+        SetStatus($"Quilt {loader} 已安装到 Minecraft {mcVersion}，版本名 {id}。");
+        if (!_versions.Any(v => string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase)))
+        {
+            _versions.Insert(0, new VersionRow(id, "quilt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), ""));
+            VersionsList.ItemsSource = null;
+            VersionsList.ItemsSource = _versions;
+        }
+        VersionsList.SelectedItem = _versions.FirstOrDefault(v => string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
+        UpdateLaunchAvailability();
+        MessageBox.Show($"Quilt 安装完成。\n\n版本：{id}\n\n现在可以把 Quilt / Fabric 模组放进 {Path.Combine(_gameDir, "mods")} 再启动。", "安装完成");
     }
 
     /// <summary>删除选中版本：连它自己的目录（存档/模组/配置）一起删，加载器版本要确认不误删原版。</summary>
@@ -1011,12 +1066,7 @@ public partial class MainWindow : Window
     private async Task InstallNeoForgeAsync(string mcVersion)
     {
         SetStatus("正在查询 NeoForge 版本……");
-        string xml;
-        using (var resp = await Http.GetAsync("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"))
-        {
-            resp.EnsureSuccessStatusCode();
-            xml = await resp.Content.ReadAsStringAsync();
-        }
+        string xml = await FetchStringAsync("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml");
         var doc = System.Xml.Linq.XDocument.Parse(xml);
         var all = doc.Descendants("version").Select(v => v.Value.Trim()).Where(v => v.Length > 0).ToList();
         string prefix = mcVersion.StartsWith("1.", StringComparison.Ordinal) ? mcVersion.Substring(2) + "." : "";
@@ -1838,12 +1888,7 @@ public partial class MainWindow : Window
     private async Task InstallForgeAsync(string mcVersion)
     {
         SetStatus($"正在查询 Forge {mcVersion} 的可用版本……");
-        string promotions;
-        using (var resp = await Http.GetAsync("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"))
-        {
-            resp.EnsureSuccessStatusCode();
-            promotions = await resp.Content.ReadAsStringAsync();
-        }
+        string promotions = await FetchStringAsync("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json");
         using var promosDoc = JsonDocument.Parse(promotions);
         string? forgeVer = null;
         if (promosDoc.RootElement.TryGetProperty("promos", out var promos))
@@ -2044,195 +2089,6 @@ public partial class MainWindow : Window
             }
         });
         Log($"资源文件并发处理完成：{done}/{entries.Count}。");
-    }
-
-    private async Task DownloadAndVerifyAsync(string url, string path, string? sha1, long? expectedSize)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        if (File.Exists(path))
-        {
-            var fi = new FileInfo(path);
-            // 快速通道：大小对得上就认为已存在，不再对每个文件重算 SHA-1 —— 机械盘上这一步是安装慢的主因。
-            // 真损坏了启动时会报错，届时删掉重下即可。
-            if (!expectedSize.HasValue || fi.Length == expectedSize.Value) return;
-            File.Delete(path);
-        }
-        bool smallFile = expectedSize.HasValue && expectedSize.Value < 2 * 1024 * 1024;
-        var gate = smallFile ? AssetSlots : DownloadSlots;
-        await gate.WaitAsync();
-        try
-        {
-            string temp = path + ".part";
-            Interlocked.Increment(ref _dlTotalFiles);
-            if (expectedSize.HasValue) Interlocked.Add(ref _dlTotalBytes, expectedSize.Value);
-            _dlStage = "正在下载：" + Path.GetFileName(path);
-            Exception? last = null;
-            // 多源回退：官方源失败后自动换 BMCLAPI 镜像，适合国内网络。
-            foreach (string candidate in UrlCandidates(url))
-            {
-                if (await TryParallelDownloadAsync(candidate, path, sha1, expectedSize))
-                {
-                    ScoreSource(candidate, true);
-                    Interlocked.Increment(ref _dlDoneFiles);
-                    Interlocked.Add(ref _dlBytes, expectedSize ?? 0);
-                    return;
-                }
-                for (int attempt = 1; attempt <= 3; attempt++)
-                {
-                    try
-                    {
-                        // 断点续传：上次留下的 .part 能续就续，省掉重下几百 MB。
-                        long already = File.Exists(temp) ? new FileInfo(temp).Length : 0;
-                        using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
-                        if (already > 0 && expectedSize.HasValue && already >= expectedSize.Value) already = 0;
-                        if (already > 0) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(already, null);
-                        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-                        response.EnsureSuccessStatusCode();
-                        bool append = already > 0 && response.StatusCode == System.Net.HttpStatusCode.PartialContent;
-                        if (already > 0 && !append) already = 0;
-                        await using (var input = await response.Content.ReadAsStreamAsync())
-                        await using (var output = new FileStream(temp, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, true))
-                            await input.CopyToAsync(output);
-                        var info = new FileInfo(temp);
-                        if (expectedSize.HasValue && info.Length != expectedSize.Value) throw new InvalidDataException("文件大小校验失败：" + Path.GetFileName(path));
-                        if (!string.IsNullOrWhiteSpace(sha1) && await Sha1Async(temp) != sha1.ToLowerInvariant()) throw new InvalidDataException("SHA-1 校验失败：" + Path.GetFileName(path));
-                        File.Move(temp, path, true);
-                        ScoreSource(candidate, true);
-                        Interlocked.Increment(ref _dlDoneFiles);
-                        Interlocked.Add(ref _dlBytes, info.Length);
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        last = ex;
-                        ScoreSource(candidate, false);
-                        // 网络中断保留 .part 以便续传；校验类失败才丢弃，避免拼出坏文件。
-                        if (ex is InvalidDataException) TryDeleteFile(temp);
-                        if (attempt < 3) await Task.Delay(400 * attempt);
-                    }
-                }
-                if (!string.Equals(candidate, url, StringComparison.Ordinal))
-                    Log("官方源失败，已切换镜像：" + Path.GetFileName(path));
-            }
-            throw new IOException($"下载失败（官方源与镜像都试过了）：{Path.GetFileName(path)}", last);
-        }
-        finally { gate.Release(); }
-    }
-
-    /// <summary>大文件分段并发下载：先探测是否支持 Range，再切成若干段并行拉取后合并。</summary>
-    private static async Task<bool> TryParallelDownloadAsync(string url, string dest, string? sha1, long? expectedSize, int workers = 4)
-    {
-        if (!expectedSize.HasValue || expectedSize.Value < 8L * 1024 * 1024) return false;
-        if (url.Contains("mirrors.tuna", StringComparison.OrdinalIgnoreCase)) return false; // 镜像容易被并发触发防盗链
-        try
-        {
-            using var probe = new HttpRequestMessage(HttpMethod.Get, url);
-            probe.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-            using var probeResp = await Http.SendAsync(probe, HttpCompletionOption.ResponseHeadersRead);
-            if (probeResp.StatusCode != System.Net.HttpStatusCode.PartialContent) return false;
-            long total = probeResp.Content.Headers.ContentRange?.Length ?? expectedSize.Value;
-            if (total < 8L * 1024 * 1024) return false;
-
-            string temp = dest + ".part";
-            long segSize = (total + workers - 1) / workers;
-            var parts = new string[workers];
-            var jobs = new List<Task>();
-            for (int i = 0; i < workers; i++)
-            {
-                int index = i;
-                long from = index * segSize;
-                long to = Math.Min(total - 1, from + segSize - 1);
-                if (from > to) continue;
-                parts[index] = $"{temp}.seg{index}";
-                jobs.Add(Task.Run(async () =>
-                {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, to);
-                    using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-                    if (resp.StatusCode != System.Net.HttpStatusCode.PartialContent) throw new IOException("服务器没有返回分段");
-                    await using var input = await resp.Content.ReadAsStreamAsync();
-                    await using var output = new FileStream(parts[index], FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, true);
-                    await input.CopyToAsync(output);
-                }));
-            }
-            await Task.WhenAll(jobs);
-
-            await using (var combined = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, true))
-                foreach (var part in parts.Where(x => x != null))
-                {
-                    await using var input = File.OpenRead(part);
-                    await input.CopyToAsync(combined);
-                }
-            foreach (var part in parts.Where(x => x != null)) TryDeleteFile(part);
-            if (new FileInfo(temp).Length != total) { TryDeleteFile(temp); return false; }
-            if (!string.IsNullOrWhiteSpace(sha1) && await Sha1Async(temp) != sha1!.ToLowerInvariant()) { TryDeleteFile(temp); return false; }
-            File.Move(temp, dest, true);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    /// <summary>给出同一个文件的候选地址：官方源在前，BMCLAPI 镜像在后。</summary>
-    /// <summary>下载源得分：成功 +2、失败 -3，分数高的优先试。落在 %AppData%/XLauncher/sources.json。</summary>
-    private static Dictionary<string, int> _sourceScore = new(StringComparer.OrdinalIgnoreCase);
-    private static bool _sourceScoreLoaded;
-
-    private static string SourceKey(string url)
-    {
-        try { return new Uri(url).Host; } catch { return url; }
-    }
-
-    private static void LoadSourceScore()
-    {
-        if (_sourceScoreLoaded) return;
-        _sourceScoreLoaded = true;
-        try
-        {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XLauncher", "sources.json");
-            if (File.Exists(path)) _sourceScore = JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path)) ?? new(StringComparer.OrdinalIgnoreCase);
-        }
-        catch { }
-    }
-
-    private static void SaveSourceScore()
-    {
-        try
-        {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XLauncher");
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "sources.json"), JsonSerializer.Serialize(_sourceScore));
-        }
-        catch { }
-    }
-
-    private static void ScoreSource(string url, bool ok)
-    {
-        LoadSourceScore();
-        string key = SourceKey(url);
-        _sourceScore.TryGetValue(key, out int score);
-        _sourceScore[key] = Math.Clamp(score + (ok ? 2 : -3), -20, 20);
-        SaveSourceScore();
-    }
-
-    private static IEnumerable<string> UrlCandidates(string url)
-    {
-        LoadSourceScore();
-        var list = new List<string> { url };
-        const string assets = "https://resources.download.minecraft.net/";
-        const string libs = "https://libraries.minecraft.net/";
-        const string meta = "https://piston-meta.mojang.com/";
-        if (url.StartsWith(assets, StringComparison.OrdinalIgnoreCase))
-            list.Add("https://bmclapi2.bangbang93.com/assets/" + url[assets.Length..]);
-        else if (url.StartsWith(libs, StringComparison.OrdinalIgnoreCase))
-            list.Add("https://bmclapi2.bangbang93.com/maven/" + url[libs.Length..]);
-        else if (url.StartsWith(meta, StringComparison.OrdinalIgnoreCase))
-            list.Add("https://bmclapi2.bangbang93.com/" + url[meta.Length..]);
-
-        // 得分高的源先试（失败的源会被扣分，下一轮自动排到后面）
-        return list.OrderByDescending(u => { _sourceScore.TryGetValue(SourceKey(u), out int sc); return sc; });
     }
 
     private static async Task<string> Sha1Async(string path)
@@ -2985,11 +2841,7 @@ public partial class MainWindow : Window
                 string url = "https://api.modrinth.com/v2/search?query=" + Uri.EscapeDataString(query.Text.Trim())
                     + "&facets=" + Uri.EscapeDataString(BuildFacets())
                     + "&index=" + SortIndex() + "&limit=50";
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.UserAgent.ParseAdd("XLauncher/4.0 (https://github.com/ppgg6/MC-Launcher-Revival)");
-                using var resp = await Http.SendAsync(req);
-                resp.EnsureSuccessStatusCode();
-                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                using var doc = JsonDocument.Parse(await FetchStringAsync(url));
                 hits = doc.RootElement.GetProperty("hits").EnumerateArray().Select(x => new ModrinthHit(
                     x.GetProperty("project_id").GetString() ?? "",
                     x.GetProperty("title").GetString() ?? "",
@@ -3021,8 +2873,7 @@ public partial class MainWindow : Window
             try
             {
                 string versionsUrl = $"https://api.modrinth.com/v2/project/{Uri.EscapeDataString(hit.ProjectId)}/version?game_versions={Uri.EscapeDataString(JsonSerializer.Serialize(new[] { mc.Text.Trim() }))}&loaders={Uri.EscapeDataString(JsonSerializer.Serialize(new[] { loaderName }))}";
-                using var req = new HttpRequestMessage(HttpMethod.Get, versionsUrl); req.Headers.UserAgent.ParseAdd("XLauncher/4.0 (https://github.com/ppgg6/MC-Launcher-Revival)");
-                using var resp = await Http.SendAsync(req); resp.EnsureSuccessStatusCode(); using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                using var doc = JsonDocument.Parse(await FetchStringAsync(versionsUrl));
                 var version = doc.RootElement.EnumerateArray().FirstOrDefault();
                 if (version.ValueKind != JsonValueKind.Object) throw new Exception($"没有找到适用于 Minecraft {mc.Text} + {loaderName} 的发布文件。请确认版本和加载器。 ");
                 var file = version.GetProperty("files").EnumerateArray().FirstOrDefault(f => f.TryGetProperty("primary", out var primary) && primary.GetBoolean());

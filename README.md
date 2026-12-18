@@ -3,13 +3,15 @@
 Windows WPF / .NET 8 Minecraft Java Edition launcher.
 
 ## 本版新增
-- 下载引擎重做：小文件与大文件分两条通道（小文件并发 = CPU 核数 6~16，大文件 = 核数/2，2~8），进度窗口实时显示百分比、已完成/剩余文件数、速度与当前文件。
-- 大文件分段并发下载：单个文件超过 8 MB 且服务器支持 HTTP Range 时，自动切成 4 段并发下载，失败回退单线程；支持 `.part` 断点续传。
-- 下载源记忆：记录各下载源的成功/失败，按分数排序优选（失败扣分、成功加分），不再每次都从同一个慢源重试。
+- 下载引擎重写（仿 PCL 社区版三级回退）：官方 → BMCLAPI（bmclapi2 / bmclapi 双域名）→ MirrorZ（教育网镜像）逐级回退；版本清单、版本 JSON、Fabric / Forge / NeoForge 元数据也走镜像，Modrinth 接口增加 MCIM 镜像（mod.mcimirror.top）。
+- 大文件分段并发：单个文件超过 4 MB 且服务器支持 HTTP Range 时，按 8 MB 分块并发（最多 4 路），每段独立重试 3 次、读取 30 秒超时；不支持 Range 自动回退单线程；保留 `.part` 断点续传。
+- 下载源打分：按主机记分（成功 +2 / 失败 -3，范围 −20~20），优先高分镜像；每个主机限制并发连接数，避免把某个镜像打到限流；得分 5 秒内最多落盘一次。
+- 小文件 / 大文件两条通道：小文件并发 = CPU 核数 6~16，大文件 = 核数/2，2~8；进度窗口实时显示百分比、已完成/剩余文件数、速度与当前文件。
 - Modrinth 在线模组搜索与安装：搜索项目，按 Minecraft 版本与 Fabric / Forge / NeoForge / Quilt 加载器筛选兼容发布版本，下载 JAR 到当前游戏目录的 `mods` 文件夹，并执行 SHA-1（若 API 提供）与文件大小校验。
 - Java 按游戏版本独立指定：Java 管理中心可选择 Java 环境并绑定到指定 Minecraft 版本；绑定关系保存在 `%AppData%/XLauncher/settings.json`。
 - Java 精确主版本校验：按版本元数据 `javaVersion.majorVersion` 匹配 Java 主版本，不把 Java 25 错当作 Java 21 的等价替代。
 - Java 环境检查 / 修复：检查启动器托管的 Java 8、17、21、25，缺失或校验失败时重新下载安装；下载失败最多重试 3 次，解压后执行 `java -version` 校验。
+- 加载器安装：Fabric / Forge / NeoForge / Quilt。Quilt 走 `meta.quiltmc.org` v3 的 profile JSON，和 Fabric 同一套安装流程。
 
 ## 使用说明
 1. 在启动器中安装 Minecraft 原版版本，并确保对应 Forge / Fabric / NeoForge / Quilt 加载器已安装。
@@ -18,11 +20,25 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 4. 模组将放入当前游戏目录的 `mods` 文件夹。若模组声明了依赖，请按项目页面说明另外安装依赖。请勿把 Fabric 模组放入 Forge 环境，反之亦然。
 5. 打开「Java 管理中心」，选中一个 Java 环境，输入 / 选择 Minecraft 版本，点击「指定给所选游戏版本」。启动时会再次检查指定 Java 是否与版本元数据要求一致。
 6. 「检查 / 修复 Java」会检查启动器托管的 Java 8、17、21、25。不会删除系统自行安装的 Java。
+7. 选中一个版本后点「安装 Quilt」即可装 Quilt 加载器（需要对应 Minecraft 版本有 Quilt 支持）。
 
 ## 注意
 - Modrinth 搜索和下载需要联网；本功能只安装 Modrinth 的 `mod` 项目，不把资源包、光影包当作模组。
 - 模组下载目前为单个发布文件安装；模组依赖需要用户按项目说明补齐，下载目标是当前 Minecraft 游戏目录的共享 `mods` 文件夹。
 - 本项目需要在 Windows x64 上使用 .NET 8 SDK 编译。GitHub Actions 完成 Windows 编译并产出 artifact；v5.0.0 已在 Windows 实机上完成启动与游戏启动验证。
+
+## 发版（自动）
+
+两种方式，都会编译并把 `XLauncher.exe` 挂进 Release：
+
+1. **打 tag 推送**：`git tag v5.0.0 && git push origin v5.0.0`
+2. **网页点一下**（手机也能用）：Actions → Build Windows Launcher → Run workflow →
+   勾选「创建 GitHub Release」→ 运行。版本号读 csproj 的 `<Version>`，自动打 `v5.0.0`。
+
+- 以 `v` 开头的 tag 才触发；push 到 main 只跑构建、不建 Release。
+- tag 里带 `preview` / `rc` / `beta` 时自动标为预发布。
+- 同名 Release 已存在时只覆盖 exe，不重复建。
+- Release 建好后，启动器里「检查更新」能直接找到这个 exe 自动升级。
 
 
 ## v3.5 Java 下载优化
