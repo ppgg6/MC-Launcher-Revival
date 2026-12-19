@@ -2520,6 +2520,12 @@ public partial class MainWindow : Window
         {
             string versionDir = Path.Combine(_gameDir, "versions", selected.Id), jsonPath = Path.Combine(versionDir, selected.Id + ".json");
             if (!File.Exists(jsonPath)) throw new FileNotFoundException("所选版本尚未安装，请先安装。");
+            // 实例时光机：开游戏前给存档 / 配置 / 模组拍快照（20 分钟内不重复）。
+            try
+            {
+                if (await CreateSnapshotAsync(selected.Id, true)) Log($"已创建时光机快照：{selected.Id}");
+            }
+            catch (Exception ex) { Log("时光机快照失败：" + ex.Message); }
             // 加载器版本（Fabric/Forge）只有增量 JSON，需要沿 inheritsFrom 合并回原版。
             var meta = MergeVersionChain(selected.Id);
             string rootId = ResolveRootVersion(selected.Id);
@@ -2980,6 +2986,14 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) { SetStatus("无法打开目录：" + ex.Message); }
     }
+
+    // 自定义标题栏（无边框窗口）的三个按钮。
+    private void TitleBar_Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void TitleBar_Maximize_Click(object sender, RoutedEventArgs e)
+        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void TitleBar_Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private sealed record VersionRow(string Id, string Type, string ReleaseTime, string Url);
 }

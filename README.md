@@ -12,6 +12,8 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 - Java 精确主版本校验：按版本元数据 `javaVersion.majorVersion` 匹配 Java 主版本，不把 Java 25 错当作 Java 21 的等价替代。
 - Java 环境检查 / 修复：检查启动器托管的 Java 8、17、21、25，缺失或校验失败时重新下载安装；下载失败最多重试 3 次，解压后执行 `java -version` 校验。
 - 加载器安装：Fabric / Forge / NeoForge / Quilt。Quilt 走 `meta.quiltmc.org` v3 的 profile JSON，和 Fabric 同一套安装流程。
+- 界面重写（仿 PCL 社区版）：无边框窗口 + 自定义标题栏、左侧图标导航栏、圆角卡片、版本卡片列表（选中高亮）、自定义进度条。
+- 实例时光机：每次启动前自动给 saves / config / mods 与选项文件拍 ZIP 快照（20 分钟内不重复，最多保留 5 张），选中版本点「时光机」可立即快照、还原、删除、打开快照目录；还原前会自动再给当前状态拍一张。
 
 ## 使用说明
 1. 在启动器中安装 Minecraft 原版版本，并确保对应 Forge / Fabric / NeoForge / Quilt 加载器已安装。
