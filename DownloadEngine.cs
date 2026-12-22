@@ -116,20 +116,77 @@ internal static class DlSources
 public partial class MainWindow
 {
     /// <summary>下载专用 HttpClient：无限总超时（每一段读取单独超时），与元数据用的 Http 分开。</summary>
-    private static readonly HttpClient DownloadHttp = CreateDownloadHttp();
+    private static HttpClient DownloadHttp = CreateDownloadHttp();
 
-    private static HttpClient CreateDownloadHttp()
+    /// <summary>代理地址（http:// 或 socks5://）；空 = 用系统代理。</summary>
+    private static string? _proxyUrl;
+
+    private static SocketsHttpHandler NewNetHandler()
     {
-        var http = new HttpClient(new SocketsHttpHandler
+        var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.None,
             MaxConnectionsPerServer = 32,
             ConnectTimeout = TimeSpan.FromSeconds(20),
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-        })
-        { Timeout = Timeout.InfiniteTimeSpan };
+        };
+        if (!string.IsNullOrWhiteSpace(_proxyUrl) && Uri.TryCreate(_proxyUrl, UriKind.Absolute, out var proxyUri))
+        {
+            handler.UseProxy = true;
+            handler.Proxy = new WebProxy(proxyUri);
+        }
+        return handler;
+    }
+
+    private static HttpClient CreateDownloadHttp()
+    {
+        var http = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
         return http;
+    }
+
+    private static HttpClient CreateJavaHttp()
+    {
+        var http = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+        return http;
+    }
+
+    /// <summary>设置里的代理变了就重建三个 HttpClient（代理只能在创建 handler 时定）。</summary>
+    private static void ApplyProxySetting(string? proxy)
+    {
+        _proxyUrl = string.IsNullOrWhiteSpace(proxy) ? null : proxy.Trim();
+        try
+        {
+            DownloadHttp = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+            DownloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+            Http = new HttpClient(NewNetHandler()) { Timeout = TimeSpan.FromMinutes(5) };
+            Http.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+            JavaHttp = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+            JavaHttp.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+        }
+        catch { }
+    }
+
+    /// <summary>读 settings.json 的网络相关项：代理、下载源优先级。</summary>
+    private void LoadNetworkSettings()
+    {
+        string? proxy = null;
+        bool preferOfficial = false;
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                using var d = JsonDocument.Parse(File.ReadAllText(SettingsPath));
+                var r = d.RootElement;
+                if (r.TryGetProperty("proxy", out var px) && px.ValueKind == JsonValueKind.String) proxy = px.GetString();
+                if (r.TryGetProperty("preferOfficial", out var po)) preferOfficial = po.ValueKind == JsonValueKind.True;
+                if (r.TryGetProperty("skipSounds", out var ss)) _skipSounds = ss.ValueKind == JsonValueKind.True;
+            }
+        }
+        catch { }
+        DlSources.PreferOfficial = preferOfficial;
+        ApplyProxySetting(proxy);
     }
 
     // 每个下载源（主机）同时最多这么多条连接，避免把某个镜像打到限流。

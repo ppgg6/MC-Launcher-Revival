@@ -16,15 +16,9 @@ namespace MC_Launcher_Revival;
 public partial class MainWindow : Window
 {
     private const string ManifestUrl = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    private static HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
     // Java 下载使用独立连接池，避免与游戏资源下载互相争抢连接。
-    private static readonly HttpClient JavaHttp = new(new SocketsHttpHandler
-    {
-        AutomaticDecompression = System.Net.DecompressionMethods.None,
-        MaxConnectionsPerServer = 8,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-        ConnectTimeout = TimeSpan.FromSeconds(30)
-    }) { Timeout = Timeout.InfiniteTimeSpan };
+    private static HttpClient JavaHttp = CreateJavaHttp();
     static MainWindow()
     {
         // 加一个明确的 UA：部分镜像/下载站会拒绝没有 UA 的请求（GitHub 也会）。
@@ -40,6 +34,7 @@ public partial class MainWindow : Window
     private List<VersionRow> _versions = new();
     private static readonly int[] MemoryOptions = { 1024, 2048, 4096, 6144, 8192, 12288, 16384 };
     private bool _autoCheckInstalled = true;
+    private bool _skipSounds;   // 精简安装：跳过 assets 里的音效（省流量）
     private string _gameDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
     private string? _accessToken, _uuid, _username, _userType;
     private string? _refreshToken;
@@ -70,6 +65,7 @@ public partial class MainWindow : Window
         SyncIsolationCheck();
         Log("X 启动器初始化：独立下载页、启动页、设置页与模组管理。");
         LoadSavedSettings();
+        LoadNetworkSettings();
         if (!File.Exists(SettingsPath)) ApplyRecommendedMemory();
         // Java 自动安装开关改动后立即存盘，下次打开还是上次的选择。
         AutoJavaCheck.Checked += (_, __) => { try { SaveSettings(); } catch { } };
@@ -2070,6 +2066,13 @@ public partial class MainWindow : Window
         using var indexDoc = JsonDocument.Parse(await File.ReadAllBytesAsync(indexPath));
         if (!indexDoc.RootElement.TryGetProperty("objects", out var objects)) return;
         var entries = objects.EnumerateObject().ToList();
+        if (_skipSounds)
+        {
+            int before = entries.Count;
+            entries = entries.Where(o => !(o.Name.StartsWith("minecraft/sounds/", StringComparison.OrdinalIgnoreCase)
+                                           || o.Name.StartsWith("sounds/", StringComparison.OrdinalIgnoreCase))).ToList();
+            Log($"精简模式：跳过音效资源 {before - entries.Count} 个。");
+        }
         int done = 0;
         await Parallel.ForEachAsync(entries, new ParallelOptions { MaxDegreeOfParallelism = MaxParallel }, async (obj, ct) =>
         {
@@ -2911,9 +2914,12 @@ public partial class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = "默认启动内存", Margin = new Thickness(0,10,0,4), Foreground = System.Windows.Media.Brushes.DimGray });
         var memory = new ComboBox { Padding = new Thickness(6), ItemsSource = new[] { "1024", "2048", "4096", "6144", "8192", "12288", "16384" }, SelectedItem = GetMemory().ToString() }; panel.Children.Add(memory);
         var auto = new CheckBox { Content = "启动器启动时自动检查已安装版本", IsChecked = _autoCheckInstalled, Margin = new Thickness(0,14,0,6) }; panel.Children.Add(auto);
+        var proxy = AddField("代理地址（http:// 或 socks5://，留空 = 系统代理）", _proxyUrl ?? "");
+        var preferOfficial = new CheckBox { Content = "下载优先使用官方源（默认镜像优先）", IsChecked = DlSources.PreferOfficial, Margin = new Thickness(0,10,0,6) }; panel.Children.Add(preferOfficial);
+        var skipSoundsBox = new CheckBox { Content = "精简安装：跳过音效（assets 里最大头，省流量）", IsChecked = _skipSounds, Margin = new Thickness(0,6,0,6) }; panel.Children.Add(skipSoundsBox);
         var note = new TextBlock { Text = "提示：修改游戏目录后，下载和启动页面都会使用新目录。Java 路径需指向 java.exe。", TextWrapping = TextWrapping.Wrap, Foreground = System.Windows.Media.Brushes.Gray, Margin = new Thickness(0,8,0,12) }; panel.Children.Add(note);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right }; var save = new Button { Content = "保存设置", Padding = new Thickness(18,9,18,9), Background = System.Windows.Media.Brushes.SteelBlue, Foreground = System.Windows.Media.Brushes.White }; var cancel = new Button { Content = "取消", Padding = new Thickness(18,9,18,9) }; buttons.Children.Add(save); buttons.Children.Add(cancel); panel.Children.Add(buttons);
-        save.Click += (_,__) => { try { _autoCheckInstalled = auto.IsChecked == true; _gameDir = dir.Text.Trim(); GameDirectoryText.Text = _gameDir; _javaPath = string.IsNullOrWhiteSpace(java.Text) ? null : java.Text.Trim(); OAuthClientIdText.Text = oauth.Text.Trim(); if (memory.SelectedItem is string m) MemoryCombo.SelectedIndex = MemoryIndex(m); Directory.CreateDirectory(_gameDir); SaveSettings(); SetStatus("设置已保存"); win.Close(); } catch(Exception ex) { MessageBox.Show("保存失败：" + ex.Message); } };
+        save.Click += (_,__) => { try { _autoCheckInstalled = auto.IsChecked == true; _gameDir = dir.Text.Trim(); GameDirectoryText.Text = _gameDir; _javaPath = string.IsNullOrWhiteSpace(java.Text) ? null : java.Text.Trim(); OAuthClientIdText.Text = oauth.Text.Trim(); if (memory.SelectedItem is string m) MemoryCombo.SelectedIndex = MemoryIndex(m); DlSources.PreferOfficial = preferOfficial.IsChecked == true; _skipSounds = skipSoundsBox.IsChecked == true; ApplyProxySetting(proxy.Text.Trim()); Directory.CreateDirectory(_gameDir); SaveSettings(); SetStatus("设置已保存"); win.Close(); } catch(Exception ex) { MessageBox.Show("保存失败：" + ex.Message); } };
         cancel.Click += (_,__) => win.Close(); win.Content = new ScrollViewer { Content = panel }; win.ShowDialog();
     }
 
@@ -2955,7 +2961,7 @@ public partial class MainWindow : Window
 
     private string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XLauncher", "settings.json");
     private void LoadSavedSettings() { try { if (!File.Exists(SettingsPath)) return; using var d = JsonDocument.Parse(File.ReadAllText(SettingsPath)); var r=d.RootElement; if(r.TryGetProperty("gameDir",out var gd)&&Directory.Exists(gd.GetString())) { _gameDir=gd.GetString()!; GameDirectoryText.Text=_gameDir; } if(r.TryGetProperty("javaPath",out var jp)) _javaPath=jp.GetString(); if(r.TryGetProperty("oauthClientId",out var oc)) OAuthClientIdText.Text=oc.GetString()??""; if(r.TryGetProperty("autoCheckInstalled",out var ac)) _autoCheckInstalled=ac.ValueKind==JsonValueKind.True; if(r.TryGetProperty("autoJavaOnInstall",out var aj)) AutoJavaCheck.IsChecked=aj.ValueKind==JsonValueKind.True; if(r.TryGetProperty("instances",out var insts)&&insts.ValueKind==JsonValueKind.Object) _instances=JsonSerializer.Deserialize<Dictionary<string,InstanceProfile>>(insts.GetRawText())??new(); if(r.TryGetProperty("isolatedVersions",out var iv)&&iv.ValueKind==JsonValueKind.Array) { _isolatedVersions.Clear(); foreach(var e in iv.EnumerateArray()) if(e.GetString() is string sid) _isolatedVersions.Add(sid); } if(r.TryGetProperty("memory",out var mm)&&int.TryParse(mm.GetString(),out var mem)) MemoryCombo.SelectedIndex=MemoryIndex(mem.ToString()); if(r.TryGetProperty("versionJavaPaths",out var mappings)&&mappings.ValueKind==JsonValueKind.Object) _versionJavaPaths=mappings.EnumerateObject().Where(x=>x.Value.ValueKind==JsonValueKind.String).ToDictionary(x=>x.Name,x=>x.Value.GetString()!,StringComparer.OrdinalIgnoreCase); } catch(Exception ex) { Log("读取设置失败："+ex.Message); } }
-    private void SaveSettings() { Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!); File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new { gameDir=_gameDir, javaPath=_javaPath, oauthClientId=OAuthClientIdText.Text, memory=GetMemory().ToString(), autoCheckInstalled=_autoCheckInstalled, autoJavaOnInstall=AutoJavaCheck.IsChecked==true, isolatedVersions=_isolatedVersions.ToArray(), instances=_instances, versionJavaPaths=_versionJavaPaths }, new JsonSerializerOptions { WriteIndented=true })); }
+    private void SaveSettings() { Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!); File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new { gameDir=_gameDir, javaPath=_javaPath, oauthClientId=OAuthClientIdText.Text, memory=GetMemory().ToString(), autoCheckInstalled=_autoCheckInstalled, autoJavaOnInstall=AutoJavaCheck.IsChecked==true, isolatedVersions=_isolatedVersions.ToArray(), instances=_instances, versionJavaPaths=_versionJavaPaths, proxy=_proxyUrl, preferOfficial=DlSources.PreferOfficial, skipSounds=_skipSounds }, new JsonSerializerOptions { WriteIndented=true })); }
 
     private void DownloadPage_Click(object sender, RoutedEventArgs e)
     {

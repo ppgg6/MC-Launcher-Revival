@@ -420,6 +420,9 @@
          <WrapPanel Margin="0,8,0,0">
           <Button Content="导入整合包" Click="ImportModpack_Click"/>
           <Button Content="崩溃分析" Margin="8,0,0,0" Click="CrashAnalyze_Click"/>
+          <Button Content="一键开服" Margin="8,0,0,0" Click="OneClickServer_Click"/>
+          <Button Content="导出游戏包" Margin="8,0,0,0" Click="ExportPack_Click"/>
+          <Button Content="导入游戏包" Margin="8,0,0,0" Click="ImportPack_Click"/>
          </WrapPanel>
 
          <CheckBox x:Name="AutoJavaCheck" Content="安装时同时准备对应 Java" IsChecked="True" Margin="2,12,0,0"/>

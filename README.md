@@ -14,6 +14,10 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 - 加载器安装：Fabric / Forge / NeoForge / Quilt。Quilt 走 `meta.quiltmc.org` v3 的 profile JSON，和 Fabric 同一套安装流程。
 - 界面重写（仿 PCL 社区版）：无边框窗口 + 自定义标题栏、左侧图标导航栏、圆角卡片、版本卡片列表（选中高亮）、自定义进度条。
 - 实例时光机：每次启动前自动给 saves / config / mods 与选项文件拍 ZIP 快照（20 分钟内不重复，最多保留 5 张），选中版本点「时光机」可立即快照、还原、删除、打开快照目录；还原前会自动再给当前状态拍一张。
+- 网络设置：设置里可填代理（`http://` 或 `socks5://`，留空用系统代理），保存后立即重建 HTTP 连接；另有「下载优先使用官方源」开关（默认镜像优先）。两项都存在 `%AppData%/XLauncher/settings.json`。
+- 一键开服：首页「一键开服」，选 原版 / Paper 与版本号，自动下载服务端、写 `eula.txt` 和 `server.properties`、用匹配 Java 启动；窗口内可看控制台、发命令、看局域网地址，并尝试 UPnP 端口映射。服务器文件在 `<游戏目录>/server`。
+- 精简安装：设置里勾「精简安装：跳过音效」，装版本时不下载 assets 里的音效资源（省流量，代价是没有声音）；存在 `settings.json` 的 `skipSounds`。
+- 离线包：首页「导出游戏包」把 versions / libraries / assets / runtime 打成 zip；另一台电脑「导入游戏包」解压即用（换电脑、慢网环境友好）。
 
 ## 使用说明
 1. 在启动器中安装 Minecraft 原版版本，并确保对应 Forge / Fabric / NeoForge / Quilt 加载器已安装。
