@@ -23,7 +23,7 @@ public partial class MainWindow
         string selected = SelectedVersionId();
         if (!string.IsNullOrWhiteSpace(selected))
         {
-            try { selectedRoot = ResolveRootVersion(selected); } catch { selectedRoot = selected; }
+            try { selectedRoot = ResolveRootVersion(selected); } catch (Exception __ex) { ErrorLog.Swallowed(__ex); selectedRoot = selected; }
         }
 
         var win = new Window
@@ -105,7 +105,7 @@ public partial class MainWindow
                     logBox.AppendText(line + Environment.NewLine);
                     logBox.ScrollToEnd();
                 }
-                catch { }
+                catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
             });
         }
 
@@ -138,19 +138,29 @@ public partial class MainWindow
                     (url, sha1, size) = await ResolveVanillaServerAsync(mc);
                 }
                 Append("[启动器] 下载服务端：" + url);
-                await DownloadAndVerifyAsync(url, jarPath, sha1, size);
-                if (!string.IsNullOrWhiteSpace(sha256))
-                {
-                    await using var fs = File.OpenRead(jarPath);
-                    string got = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs)).ToLowerInvariant();
-                    if (!string.Equals(got, sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Paper 的 SHA-256 校验失败，文件可能没下完整，请重试。");
-                }
+                await DownloadAndVerifyAsync(url, jarPath, sha1, size, sha256);
 
                 File.WriteAllText(Path.Combine(dir, "eula.txt"), "eula=true\n");
                 WriteServerProperties(dir, port, offlineBox.IsChecked == true);
 
-                int javaMajor = GuessJavaMajor(mc);
+                int javaMajor = JavaMajorFor(mc);
+                try
+                {
+                    // 版本 JSON 里写着这个版本要哪个 Java（26.1 这种新年份版本号按版本号猜不出来）。
+                    using var manifestDoc = JsonDocument.Parse(await FetchBytesAsync(ManifestUrl));
+                    var entry = manifestDoc.RootElement.GetProperty("versions").EnumerateArray()
+                        .FirstOrDefault(v => string.Equals(v.GetProperty("id").GetString(), mc, StringComparison.OrdinalIgnoreCase));
+                    if (entry.ValueKind == JsonValueKind.Object)
+                    {
+                        string? metaUrl = entry.GetProperty("url").GetString();
+                        if (!string.IsNullOrWhiteSpace(metaUrl))
+                        {
+                            using var versionDoc = JsonDocument.Parse(await FetchBytesAsync(metaUrl!));
+                            if (versionDoc.RootElement.TryGetProperty("javaVersion", out var jv) && jv.TryGetProperty("majorVersion", out var jm)) javaMajor = jm.GetInt32();
+                        }
+                    }
+                }
+                catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
                 string java;
                 try { java = FindJava(javaMajor); }
                 catch (FileNotFoundException)
@@ -185,7 +195,7 @@ public partial class MainWindow
                             cmdBox.IsEnabled = false;
                         });
                     }
-                    catch { }
+                    catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
                 };
 
                 Append("[启动器] " + java + " " + string.Join(" ", psi.ArgumentList));
@@ -228,7 +238,7 @@ public partial class MainWindow
                     Append("[启动器] 已发送 stop（服务器会先保存世界再退出）");
                 }
             }
-            catch { }
+            catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         };
 
         cmdSend.Click += (_, __) =>
@@ -240,7 +250,7 @@ public partial class MainWindow
                 proc.StandardInput.Flush();
                 cmdBox.Clear();
             }
-            catch { }
+            catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         };
 
         win.Closing += (_, ev) =>
@@ -253,7 +263,7 @@ public partial class MainWindow
                     ev.Cancel = true;
                     return;
                 }
-                try { proc.StandardInput.WriteLine("stop"); proc.StandardInput.Flush(); } catch { }
+                try { proc.StandardInput.WriteLine("stop"); proc.StandardInput.Flush(); } catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
             }
         };
 
@@ -338,7 +348,7 @@ public partial class MainWindow
         }
         Set("server-port", port.ToString());
         Set("online-mode", offline ? "false" : "true");
-        File.WriteAllLines(path, lines);
+        WriteAllTextAtomic(path, string.Join(Environment.NewLine, lines) + Environment.NewLine);
     }
 
     /// <summary>用 SSDP 找路由器，SOAP 调 WANIPConnection 做 TCP 端口映射，顺便拿外网 IP。失败就返回原因，不抛。</summary>
@@ -422,7 +432,7 @@ public partial class MainWindow
                 var m = System.Text.RegularExpressions.Regex.Match(body, @"<NewExternalIPAddress>([^<]+)</NewExternalIPAddress>");
                 if (m.Success) ip = m.Groups[1].Value;
             }
-            catch { }
+            catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
             return "UPnP 映射成功" + (ip.Length > 0 ? "：外网地址 " + ip + ":" + port : "") + "（能不能连上取决于运营商是否给公网 IP）";
         }
         catch (Exception ex)

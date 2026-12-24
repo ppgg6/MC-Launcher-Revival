@@ -18,6 +18,35 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 - 一键开服：首页「一键开服」，选 原版 / Paper 与版本号，自动下载服务端、写 `eula.txt` 和 `server.properties`、用匹配 Java 启动；窗口内可看控制台、发命令、看局域网地址，并尝试 UPnP 端口映射。服务器文件在 `<游戏目录>/server`。
 - 精简安装：设置里勾「精简安装：跳过音效」，装版本时不下载 assets 里的音效资源（省流量，代价是没有声音）；存在 `settings.json` 的 `skipSounds`。
 - 离线包：首页「导出游戏包」把 versions / libraries / assets / runtime 打成 zip；另一台电脑「导入游戏包」解压即用（换电脑、慢网环境友好）。
+- 下载可取消：进度窗口新增「取消下载」，安装期间「安装所选」按钮禁用、其它安装入口也会提示忙，防止重复点。
+- 本地版本扫描：启动时直接扫描 `versions/` 里已装好的版本（不联网也能在列表里选到并启动）；刷新官方清单时不会把本地版本冲掉。
+- 校验并修复：选中已装版本点「校验并修复」，按版本元数据重新核对客户端 / 依赖库 / 资源索引 / 资源的 SHA-1，缺失或损坏的删掉重下（勾了「精简安装」时跳过音效）。
+- 时光机提速：每次自动快照前先比对上次快照的文件清单（路径 + 大小 + 修改时间），没变化就跳过；zip / jar / 图片 / 音频这类本身已压缩的文件只存不压。
+- 安装器流程合并：Fabric / Quilt 共用一套 profile 安装，Forge / NeoForge 共用一套官方安装器流程。
+- 下载失败日志带根因：失效的「下载源失败：…」现在会写明 HTTP 状态码 / 超时 / 校验失败 / 磁盘错误等真正原因。
+- 配置原子写入：settings.json、账号凭据、sources.json、servers.dat、版本 JSON、快照清单都先写临时文件再改名替换，写一半崩溃不会留半截。
+- 日志管理：单日志文件超 5 MB 滚成 `.1`，启动时清掉 14 天前的 `launcher-*` 日志。
+- 单实例：用命名 Mutex 只允许一个启动器实例，重复打开会提示先关掉已有的窗口（App.xaml 不再用 StartupUri，改为检查后手工创建主窗口）。
+- HTTP 客户端生命周期：代理没变不重建；代理变了先建好新实例再换、旧实例马上 Dispose（不再漏连接池）。
+- Java 下载接入取消令牌；SHA-1 校验和原生库解压改到后台线程，界面不再被这两项卡住。
+- 手机遥控加固：只接受本机/局域网来源（含 100.64/10）；口令换成 HttpOnly Cookie 并跳到无口令地址；请求头 8 KB / 10 秒超时；固定时间比较口令；启动游戏要网页二次确认且 3 秒内只能点一次；网页上有「关闭遥控」。
+- 时光机完善：快照日志/弹窗显示写入与跳过的文件数和前几个跳过项；恢复前整包解压校验 CRC、恢复后逐个核对文件长度（不对自动回滚）；界面写明还原只覆盖快照包含的内容。
+- 安全解压：离线包导入、整合包导入、时光机还原、Java 运行包都走同一个 ExtractZipSafe —— 逐条检查路径必须落在目标目录内（拒绝 ../ 与绝对路径，防 Zip Slip），同包内重复条目也拒绝。
+- 自动更新更稳：更新脚本先等旧进程真正退出 → 备份旧 exe → 最多重试 10 次替换 → 失败自动还原备份再启动；下次正常启动会清掉 `.old` 备份。
+- 下载校验补齐：`DownloadAndVerifyAsync` 对已存在的文件不再只看大小——有 SHA-1 就核对，内容不对自动删掉重下；没哈希才退而比大小。
+- 离线包导入改为事务式：先整包检查顶层内容（只允许 versions / libraries / assets / runtime）→ 解压到同盘临时目录 → 用户确认 → 旧目录改名留底、新的逐个换入 → 失败全部回滚。
+- 启动成功判断更准：记录 Minecraft 进程真实退出码——退出码 0 算正常退出（不再误劝安全模式），只有记录到非 0 退出码才在下次启动时建议安全模式。
+- 下载续传校验：使用 `.part` 续传时会核对服务器返回的 206 `Content-Range` 起点，不一致就删掉临时文件从头下，绝不硬拼。
+- 分段异常恢复：分段下载失败时不再立刻清掉所有分段；已下完的分段保留，下次按“长度对不对”复用，少重下。
+- SHA-256 支持：`DownloadAndVerifyAsync` 增加可选 SHA-256 参数（与 SHA-1 / 大小一起校验）；Paper 服务端改走统一入口。
+- 统一异常记录：新增 `ErrorLog.Swallowed()`，把原来 86 处空的 `catch { }` 全部改成写日志（带成员名与行号），日志里能看到以前被吞掉的异常。
+- 拆分主窗口：`MainWindow.xaml.cs`（约 3500 行）按功能区拆成 12 个 `partial` 文件——MainWindow（字段/构造/日志/版本清单）、JavaRuntime、InstallAndVersions、PacksAndServers、DownloadUiAndRemote、UpdaterSkinCrash、DownloadCore、Accounts、LaunchState、LaunchCore、Mods、SettingsAndShell；逻辑未改，纯搬家。
+- MirrorZ 备用镜像也统一做 SHA-256 校验（校验失败删文件、换下一个源），SHA-1/大小由各源内部校验。
+- 时光机完善：有文件备份失败时文件名带 `-partial`、列表显示“不完整”；manifest 改为 JSON（记录实际进包文件清单/跳过项），恢复前核对清单与压缩包一致；快照不完整会警告；恢复可选**完整恢复**（整体替换）或**合并恢复**（只覆盖快照里有的文件，其余保留）；两种模式都校验并在失败时回滚。
+- ZIP 解压加了配额：最多 20 万条目、单文件 16 GB、解压后合计 100 GB、压缩比 ≤2000、解压前查磁盘剩余空间、解压限时 30 分钟（防 zip bomb/耗尽磁盘）。
+- 整合包导入改为事务式：所有文件和 overrides 先下到游戏目录同盘的临时 stage 目录，全部成功后逐文件换入（旧文件留底），失败整体回滚。
+- 手机遥控再加固：同时最多 8 个连接，每个 IP 10 秒最多 60 个请求；`/api/launch`、`/api/stop` 改为 POST（GET 返回 405）；带 Origin 时必须来自 `http://局域网IP:51234`。
+- `_recentLogs` 读写加锁（后台线程 Log 与状态接口并发）；`server.properties` 改原子写入；`App` 里的空 catch 改为写调试输出（不递归写日志文件）。
 
 ## 使用说明
 1. 在启动器中安装 Minecraft 原版版本，并确保对应 Forge / Fabric / NeoForge / Quilt 加载器已安装。
@@ -85,7 +114,7 @@ Windows WPF / .NET 8 Minecraft Java Edition launcher.
 - 新增全局异常处理：未处理异常写入 `%AppData%/XLauncher/logs/launcher-yyyyMMdd.log` 并提示用户，不再静默闪退。
 - 老版本启动参数：`minecraftArguments` 已有的 flag 不再重复追加。
 - 库文件架构判断改用进程位数（`Is64BitProcess`）。
-- GitHub Actions 与 README 对齐：framework-dependent 单文件发布 + 10 MB 体积闸门。
+- GitHub Actions 与 README 对齐：framework-dependent 单文件发布 + 10 MB 体积闸门（v5.0 起已改为 self-contained，见「体积与运行环境」）。
 
 > 本版本仍为源码开发预览，未在 Windows 实机上完成编译与 Minecraft 启动验证。
 

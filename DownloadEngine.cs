@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace MC_Launcher_Revival;
@@ -152,20 +153,40 @@ public partial class MainWindow
         return http;
     }
 
-    /// <summary>设置里的代理变了就重建三个 HttpClient（代理只能在创建 handler 时定）。</summary>
+    private static readonly object NetClientsLock = new();
+
+    /// <summary>代理变了才重建三个 HttpClient（代理只能在创建 handler 时定）；换下来的旧实例要释放，不能一直漏连接池。</summary>
     private static void ApplyProxySetting(string? proxy)
     {
-        _proxyUrl = string.IsNullOrWhiteSpace(proxy) ? null : proxy.Trim();
-        try
+        string? next = string.IsNullOrWhiteSpace(proxy) ? null : proxy.Trim();
+        if (string.Equals(next, _proxyUrl, StringComparison.Ordinal)) return;   // 没变就别重建
+        lock (NetClientsLock)
         {
-            DownloadHttp = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
-            DownloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
-            Http = new HttpClient(NewNetHandler()) { Timeout = TimeSpan.FromMinutes(5) };
-            Http.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
-            JavaHttp = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
-            JavaHttp.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+            if (string.Equals(next, _proxyUrl, StringComparison.Ordinal)) return;
+            _proxyUrl = next;
+            HttpClient newDownload, newHttp, newJava;
+            try
+            {
+                newDownload = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+                newDownload.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+                newHttp = new HttpClient(NewNetHandler()) { Timeout = TimeSpan.FromMinutes(5) };
+                newHttp.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+                newJava = new HttpClient(NewNetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+                newJava.DefaultRequestHeaders.UserAgent.ParseAdd("XLauncher/5.0");
+            }
+            catch (Exception __ex) { ErrorLog.Swallowed(__ex); return; }
+
+            var oldDownload = DownloadHttp;
+            var oldHttp = Http;
+            var oldJava = JavaHttp;
+            DownloadHttp = newDownload;
+            Http = newHttp;
+            JavaHttp = newJava;
+            // 旧实例换下后立即释放；正在用旧实例的请求可能失败一次，重试会走新实例。
+            try { oldDownload.Dispose(); } catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
+            try { oldHttp.Dispose(); } catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
+            try { oldJava.Dispose(); } catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         }
-        catch { }
     }
 
     /// <summary>读 settings.json 的网络相关项：代理、下载源优先级。</summary>
@@ -184,7 +205,7 @@ public partial class MainWindow
                 if (r.TryGetProperty("skipSounds", out var ss)) _skipSounds = ss.ValueKind == JsonValueKind.True;
             }
         }
-        catch { }
+        catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         DlSources.PreferOfficial = preferOfficial;
         ApplyProxySetting(proxy);
     }
@@ -195,14 +216,14 @@ public partial class MainWindow
     private static SemaphoreSlim HostGateFor(string url)
     {
         string host = "unknown";
-        try { host = new Uri(url).Host; } catch { }
+        try { host = new Uri(url).Host; } catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         int limit = Math.Clamp(Environment.ProcessorCount * 2, 4, 12);
         return HostGates.GetOrAdd(host, _ => new SemaphoreSlim(limit, limit));
     }
 
     private static string ShortHost(string url)
     {
-        try { return new Uri(url).Host; } catch { return url; }
+        try { return new Uri(url).Host; } catch (Exception __ex) { ErrorLog.Swallowed(__ex); return url; }
     }
 
     // ── 下载源打分（和旧版 sources.json 兼容：按 host 记分） ──────────────────────
@@ -213,7 +234,7 @@ public partial class MainWindow
 
     private static string SourceKey(string url)
     {
-        try { return new Uri(url).Host; } catch { return url; }
+        try { return new Uri(url).Host; } catch (Exception __ex) { ErrorLog.Swallowed(__ex); return url; }
     }
 
     private static void LoadSourceScore()
@@ -235,7 +256,7 @@ public partial class MainWindow
                     }
                 }
             }
-            catch { }
+            catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
         }
     }
 
@@ -245,9 +266,9 @@ public partial class MainWindow
         {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XLauncher");
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "sources.json"), JsonSerializer.Serialize(_sourceScore));
+            WriteAllTextAtomic(Path.Combine(dir, "sources.json"), JsonSerializer.Serialize(_sourceScore));
         }
-        catch { }
+        catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
     }
 
     private static void ScoreSource(string url, bool ok)
@@ -285,10 +306,12 @@ public partial class MainWindow
     /// <summary>取元数据（JSON / XML / 文本），在官方与镜像之间自动回退。</summary>
     private async Task<byte[]> FetchBytesAsync(string url, int timeoutSeconds = 30)
     {
+        var cancel = DownloadToken;
         Exception? last = null;
         foreach (string candidate in DbCandidates(url))
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             try
             {
                 using var resp = await DownloadHttp.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, cts.Token);
@@ -299,6 +322,7 @@ public partial class MainWindow
             }
             catch (Exception ex)
             {
+                if (cancel.IsCancellationRequested) throw new OperationCanceledException(cancel);
                 last = ex;
             }
         }
@@ -311,20 +335,33 @@ public partial class MainWindow
     private static IReadOnlyList<string> DbCandidates(string url) => DlSources.Candidates(url);
 
     // ── 下载核心 ────────────────────────────────────────────────────────────────
-    private async Task DownloadAndVerifyAsync(string url, string path, string? sha1, long? expectedSize)
+    private async Task DownloadAndVerifyAsync(string url, string path, string? sha1, long? expectedSize, string? sha256 = null)
     {
+        var ct = DownloadToken;
+        ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         if (File.Exists(path))
         {
             var fi = new FileInfo(path);
-            // 快速通道：大小对得上就认为已存在，不再对每个文件重算 SHA-1。
-            if (!expectedSize.HasValue || fi.Length == expectedSize.Value) return;
+            // 不能再“大小对得上就算完”：坏文件长度常常和原文件一样。
+            // 有 SHA-1 / SHA-256 就一定要核对；都没给才退而只看大小。
+            if (!expectedSize.HasValue || fi.Length == expectedSize.Value)
+            {
+                if (string.IsNullOrWhiteSpace(sha1) && string.IsNullOrWhiteSpace(sha256)) return;
+                bool ok = true;
+                if (!string.IsNullOrWhiteSpace(sha1))
+                    ok = string.Equals(await Sha1Async(path), sha1!.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase);
+                if (ok && !string.IsNullOrWhiteSpace(sha256))
+                    ok = string.Equals(await Sha256Async(path), sha256!.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase);
+                if (ok) return;
+                Log($"已有文件内容不对，重新下载：{Path.GetFileName(path)}");
+            }
             File.Delete(path);
         }
 
         bool smallFile = expectedSize.HasValue && expectedSize.Value < 2 * 1024 * 1024;
         var gate = smallFile ? AssetSlots : DownloadSlots;
-        await gate.WaitAsync();
+        await gate.WaitAsync(ct);
         try
         {
             string temp = path + ".part";
@@ -336,39 +373,67 @@ public partial class MainWindow
             string? winning = null;
             foreach (string candidate in OrderCandidates(url))
             {
+                ct.ThrowIfCancellationRequested();
                 var hostGate = HostGateFor(candidate);
-                await hostGate.WaitAsync();
+                await hostGate.WaitAsync(ct);
                 try
                 {
-                    await DownloadFromSourceAsync(candidate, path, temp, sha1, expectedSize, CancellationToken.None);
+                    await DownloadFromSourceAsync(candidate, path, temp, sha1, expectedSize, ct);
+                    if (!string.IsNullOrWhiteSpace(sha256)
+                        && !string.Equals(await Sha256Async(path), sha256!.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryDeleteFile(path);
+                        throw new InvalidDataException("SHA-256 校验失败：" + Path.GetFileName(path));
+                    }
                     winning = candidate;
                     break;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
                     last = ex;
                     ScoreSource(candidate, false);
-                    Log($"下载源失败：{ShortHost(candidate)} → {Path.GetFileName(path)}：{ex.Message}");
+                    Log($"下载源失败：{ShortHost(candidate)} → {Path.GetFileName(path)}：{Describe(ex)}");
                 }
                 finally
                 {
                     hostGate.Release();
                 }
 
+                ct.ThrowIfCancellationRequested();
                 if (DlSources.IsBmclapi(candidate) && await TryMirrorZAsync(candidate, path, temp, sha1, expectedSize))
                 {
+                    // 备用镜像（MirrorZ）同样必须在汇总处验 SHA-256，不能绕过。
+                    if (!string.IsNullOrWhiteSpace(sha256)
+                        && !string.Equals(await Sha256Async(path), sha256!.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryDeleteFile(path);
+                        last = new InvalidDataException("MirrorZ SHA-256 校验失败：" + Path.GetFileName(path));
+                        ScoreSource(candidate, false);
+                        Log($"MirrorZ 下载结果 SHA-256 不符，已删除：{Path.GetFileName(path)}");
+                        continue;
+                    }
                     winning = candidate;
                     break;
                 }
             }
 
-            if (winning == null) throw new IOException($"下载失败（官方源与镜像都试过了）：{Path.GetFileName(path)}", last);
+            if (winning == null) throw new IOException($"下载失败（官方源与镜像都试过了）：{Path.GetFileName(path)} —— {Describe(last)}", last);
 
             ScoreSource(winning, true);
             Interlocked.Increment(ref _dlDoneFiles);
             Interlocked.Add(ref _dlBytes, expectedSize ?? new FileInfo(path).Length);
         }
         finally { gate.Release(); }
+    }
+
+    private static async Task<string> Sha256Async(string path)
+    {
+        await using var fs = File.OpenRead(path);
+        return Convert.ToHexString(await SHA256.HashDataAsync(fs)).ToLowerInvariant();
     }
 
     /// <summary>在一个下载源上把文件取下来：大文件先试分段并发，不行再单线程。</summary>
@@ -421,6 +486,13 @@ public partial class MainWindow
                     while (!cts.IsCancellationRequested && queue.TryDequeue(out var seg))
                     {
                         string part = $"{temp}.seg{seg.From}";
+                        long segLen = seg.To - seg.From + 1;
+                        // 上次没下完的分段只要长度对就先留着；这次跳过它，少重下几百 MB。
+                        if (File.Exists(part) && new FileInfo(part).Length == segLen)
+                        {
+                            parts[seg.From] = part;
+                            continue;
+                        }
                         bool ok = false;
                         Exception? err = null;
                         for (int attempt = 1; attempt <= 3 && !ok; attempt++)
@@ -435,7 +507,7 @@ public partial class MainWindow
                                 err = ex;
                                 TryDeleteFile(part);
                                 if (attempt < 3 && !cts.IsCancellationRequested)
-                                    await Task.Delay(300 * attempt, CancellationToken.None);
+                                    await Task.Delay(300 * attempt, cts.Token);
                             }
                         }
                         if (!ok)
@@ -450,14 +522,17 @@ public partial class MainWindow
             }
 
             await Task.WhenAll(workerTasks);
-            if (failure != null) { CleanupSegmentedParts(temp); return false; }
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            // 失败时保留已下好的分段（下载器下次重试会用长度判断哪些能复用）。
+            if (failure != null) return false;
 
             using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, true))
             {
                 foreach (var kv in parts.OrderBy(k => k.Key))
                 {
+                    ct.ThrowIfCancellationRequested();
                     await using var input = File.OpenRead(kv.Value);
-                    await input.CopyToAsync(output);
+                    await input.CopyToAsync(output, ct);
                 }
             }
             CleanupSegmentedParts(temp);
@@ -467,8 +542,12 @@ public partial class MainWindow
             File.Move(temp, dest, true);
             return true;
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            CleanupSegmentedParts(temp);
+            throw;
+        }
+        catch (Exception __ex) { ErrorLog.Swallowed(__ex);
             CleanupSegmentedParts(temp);
             return false;
         }
@@ -512,6 +591,7 @@ public partial class MainWindow
         Exception? last = null;
         for (int attempt = 1; attempt <= 3; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 long already = File.Exists(temp) ? new FileInfo(temp).Length : 0;
@@ -522,6 +602,12 @@ public partial class MainWindow
                 using var resp = await DownloadHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                 resp.EnsureSuccessStatusCode();
                 bool append = already > 0 && resp.StatusCode == HttpStatusCode.PartialContent;
+                if (append && resp.Content.Headers.ContentRange is { From: long fromActual } && fromActual != already)
+                {
+                    // 服务器续传起点和本地 .part 长度对不上：绝不能硬拼，删掉从头下。
+                    TryDeleteFile(temp);
+                    throw new IOException($"续传起点不一致：本地 {already}，服务器 {fromActual}，已删除临时文件重下");
+                }
                 if (already > 0 && !append) already = 0;
 
                 await using var input = await resp.Content.ReadAsStreamAsync(ct);
@@ -548,13 +634,15 @@ public partial class MainWindow
                     throw new InvalidDataException("SHA-1 校验失败：" + Path.GetFileName(dest));
 
                 File.Move(temp, dest, true);
+                CleanupSegmentedParts(temp);   // 单线程下完也把残留的分段文件清掉
                 return;
             }
             catch (Exception ex)
             {
+                if (ct.IsCancellationRequested) throw;
                 last = ex;
                 if (ex is InvalidDataException) TryDeleteFile(temp);
-                if (attempt < 3 && !ct.IsCancellationRequested) await Task.Delay(400 * attempt, CancellationToken.None);
+                if (attempt < 3 && !ct.IsCancellationRequested) await Task.Delay(400 * attempt, ct);
             }
         }
         throw new IOException("下载失败：" + Path.GetFileName(dest), last);
@@ -563,7 +651,9 @@ public partial class MainWindow
     /// <summary>BMCLAPI 失败后用 MirrorZ（教育网镜像）再试一轮，60 秒预算。</summary>
     private async Task<bool> TryMirrorZAsync(string bmclapiUrl, string dest, string temp, string? sha1, long? expectedSize)
     {
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var outer = DownloadToken;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(outer);
+        budget.CancelAfter(TimeSpan.FromSeconds(60));
         foreach (string mirror in DlSources.MirrorZUrls(bmclapiUrl))
         {
             if (budget.IsCancellationRequested) break;
@@ -573,8 +663,13 @@ public partial class MainWindow
                 Log("MirrorZ 镜像成功：" + ShortHost(mirror));
                 return true;
             }
-            catch
+            catch (OperationCanceledException) when (outer.IsCancellationRequested)
             {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log($"MirrorZ 镜像失败：{ShortHost(mirror)} → {Path.GetFileName(dest)}：{Describe(ex)}");
                 if (budget.IsCancellationRequested) break;
             }
         }
@@ -589,6 +684,23 @@ public partial class MainWindow
             string pattern = Path.GetFileName(temp) + ".seg*";
             foreach (var file in Directory.EnumerateFiles(dir, pattern)) TryDeleteFile(file);
         }
-        catch { }
+        catch (Exception __ex) { ErrorLog.Swallowed(__ex); }
+    }
+
+    /// <summary>
+    /// 把异常链摊成一行：HTTP 状态码 / 超时 / SHA-1 不符 / 磁盘错误这些真正原因
+    /// 以前被外面的“下载失败：文件名”盖住，用户只能看到“下载源失败”。现在原样记进日志。
+    /// </summary>
+    private static string Describe(Exception? ex)
+    {
+        if (ex == null) return "未知原因";
+        var parts = new List<string>();
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            string m = (e.Message ?? "").Trim();
+            if (m.Length == 0 || parts.Contains(m)) continue;
+            parts.Add(m);
+        }
+        return parts.Count == 0 ? ex.GetType().Name : string.Join(" ← ", parts);
     }
 }
